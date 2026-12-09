@@ -74,7 +74,7 @@ function AddFoodModal({ onClose, onAdd, t }) {
         setError(t('calories.notFood', 'No food found in the photo'))
         return
       }
-      if (!res.ok || data.error) throw new Error(data.error || 'fail')
+      if (!res.ok || data.error) throw new Error(data.detail ? `${data.error}: ${data.detail}` : `${data.error || 'fail'} (${res.status})`)
       setForm({
         name: data.name || '',
         calories: String(Math.round(Number(data.calories) || 0)),
@@ -82,8 +82,8 @@ function AddFoodModal({ onClose, onAdd, t }) {
         fat: String(Math.round(Number(data.fat) || 0)),
         carbs: String(Math.round(Number(data.carbs) || 0)),
       })
-    } catch {
-      setError(t('calories.scanFailed', 'Could not recognize the food'))
+    } catch (err) {
+      setError(`${t('calories.scanFailed', 'Could not recognize the food')} [${err.message}]`)
     } finally {
       setScanning(false)
       e.target.value = ''
