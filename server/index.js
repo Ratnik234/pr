@@ -222,12 +222,15 @@ async function callVisionModel(image, mediaType) {
           { text: 'Що це за страва і скільки в ній калорій та БЖВ?' },
         ],
       }],
-      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 500 },
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 4096 },
     }),
   });
   const data = await r.json();
   if (!r.ok) throw new Error(data?.error?.message || 'AI provider error');
   const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  if (!text) {
+    throw new Error('Empty AI response: ' + (data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'unknown'));
+  }
   return JSON.parse(text.replace(/```json|```/g, '').trim());
 }
 
@@ -254,7 +257,7 @@ app.post('/api/analyze-food', async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('analyze-food error:', error);
-    res.status(500).json({ error: 'Analyze failed' });
+    res.status(500).json({ error: 'Analyze failed', detail: String(error.message || error).slice(0, 300) });
   }
 });
 
