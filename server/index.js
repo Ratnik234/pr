@@ -185,7 +185,10 @@ app.post('/api/sync/push', async (req, res) => {
 });
 
 // --- AI: розпізнавання їжі по фото (Google Gemini) ---
-const AI_MODEL = process.env.AI_MODEL || 'gemini-2.5-flash';
+// Моделі пробуються по черзі; можна задати свою через змінну AI_MODEL
+const AI_MODELS = process.env.AI_MODEL
+  ? [process.env.AI_MODEL]
+  : ['gemini-3.6-flash', 'gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
 const aiHits = new Map(); // простий rate limit: IP -> [timestamps]
 
 function aiRateLimited(ip) {
@@ -197,13 +200,13 @@ function aiRateLimited(ip) {
   return false;
 }
 
-async function callVisionModel(image, mediaType) {
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent`;
+async function callOneModel(model, image, mediaType) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
   const r = await fetch(url, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      'x-goog-api-key': process.env.AI_API_KEY,
+      'x-goog-api-key': (process.env.AI_API_KEY || '').trim(),
     },
     body: JSON.stringify({
       systemInstruction: {
@@ -225,13 +228,28 @@ async function callVisionModel(image, mediaType) {
       generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 4096 },
     }),
   });
-  const data = await r.json();
-  if (!r.ok) throw new Error(data?.error?.message || 'AI provider error');
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`${r.status} ${data?.error?.message || 'AI provider error'}`);
   const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
   if (!text) {
     throw new Error('Empty AI response: ' + (data.candidates?.[0]?.finishReason || data.promptFeedback?.blockReason || 'unknown'));
   }
   return JSON.parse(text.replace(/```json|```/g, '').trim());
+}
+
+async function callVisionModel(image, mediaType) {
+  const errors = [];
+  for (const model of AI_MODELS) {
+    try {
+      return await callOneModel(model, image, mediaType);
+    } catch (e) {
+      console.error(`AI model ${model} failed:`, e.message);
+      errors.push(`${model}: ${e.message}`);
+      // ключ недійсний або забагато запитів — інші моделі не допоможуть
+      if (/API key|429|quota/i.test(e.message)) break;
+    }
+  }
+  throw new Error(errors.join(' | '));
 }
 
 app.post('/api/analyze-food', async (req, res) => {
@@ -257,7 +275,7 @@ app.post('/api/analyze-food', async (req, res) => {
     res.json(result);
   } catch (error) {
     console.error('analyze-food error:', error);
-    res.status(500).json({ error: 'Analyze failed', detail: String(error.message || error).slice(0, 300) });
+    res.status(500).json({ error: 'Analyze failed', detail: String(error.message || error).slice(0, 500) });
   }
 });
 
