@@ -184,6 +184,80 @@ app.post('/api/sync/push', async (req, res) => {
   }
 });
 
+// --- AI: розпізнавання їжі по фото (Google Gemini) ---
+const AI_MODEL = process.env.AI_MODEL || 'gemini-2.5-flash';
+const aiHits = new Map(); // простий rate limit: IP -> [timestamps]
+
+function aiRateLimited(ip) {
+  const now = Date.now();
+  const recent = (aiHits.get(ip) || []).filter(t => now - t < 60_000);
+  if (recent.length >= 10) return true;
+  recent.push(now);
+  aiHits.set(ip, recent);
+  return false;
+}
+
+async function callVisionModel(image, mediaType) {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${AI_MODEL}:generateContent`;
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': process.env.AI_API_KEY,
+    },
+    body: JSON.stringify({
+      systemInstruction: {
+        parts: [{
+          text:
+            'Ти аналізуєш фото їжі. Відповідай ЛИШЕ валідним JSON: ' +
+            '{"name": string, "calories": number, "protein": number, "fat": number, "carbs": number}. ' +
+            'Значення — оцінка для всієї порції на фото (ккал і грами), назва українською. ' +
+            'Якщо на фото немає їжі: {"error": "not_food"}.',
+        }],
+      },
+      contents: [{
+        role: 'user',
+        parts: [
+          { inline_data: { mime_type: mediaType, data: image } },
+          { text: 'Що це за страва і скільки в ній калорій та БЖВ?' },
+        ],
+      }],
+      generationConfig: { responseMimeType: 'application/json', maxOutputTokens: 500 },
+    }),
+  });
+  const data = await r.json();
+  if (!r.ok) throw new Error(data?.error?.message || 'AI provider error');
+  const text = (data.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('');
+  return JSON.parse(text.replace(/```json|```/g, '').trim());
+}
+
+app.post('/api/analyze-food', async (req, res) => {
+  try {
+    if (!process.env.AI_API_KEY) {
+      return res.status(500).json({ error: 'AI is not configured' });
+    }
+    const ip = req.headers['x-forwarded-for']?.split(',')[0]?.trim() || req.ip;
+    if (aiRateLimited(ip)) {
+      return res.status(429).json({ error: 'Too many requests, try again in a minute' });
+    }
+    const { image, mediaType = 'image/jpeg' } = req.body || {};
+    if (typeof image !== 'string' || !image) {
+      return res.status(400).json({ error: 'No image' });
+    }
+    if (image.length > 3_000_000) {
+      return res.status(413).json({ error: 'Image too large' });
+    }
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(mediaType)) {
+      return res.status(400).json({ error: 'Unsupported image type' });
+    }
+    const result = await callVisionModel(image, mediaType);
+    res.json(result);
+  } catch (error) {
+    console.error('analyze-food error:', error);
+    res.status(500).json({ error: 'Analyze failed' });
+  }
+});
+
 const PORT = process.env.PORT || 3001;
 
 if (!process.env.VERCEL) {
