@@ -1,10 +1,25 @@
 import { useState, useEffect, useCallback } from 'react'
-import { Plus, Flame, Beef, Droplet, Wheat, Search, Trash2 } from 'lucide-react'
+import { Plus, Flame, Beef, Droplet, Wheat, Search, Trash2, Camera, Loader2 } from 'lucide-react'
 import {
   addEntry, deleteEntry, getCaloriesByDate, getDayTotals,
   getSettings, todayStr,
 } from '../../utils/storage'
 import { useTranslation } from 'react-i18next'
+
+
+// Той самий бекенд, що й у utils/storage.js
+const API_URL = 'https://pr-ten-rust.vercel.app'
+
+// Стискаємо фото до 1024px, щоб запит був малим (ліміт Vercel ~4.5 МБ)
+async function fileToBase64(file, maxSide = 1024) {
+  const img = await createImageBitmap(file)
+  const scale = Math.min(1, maxSide / Math.max(img.width, img.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(img.width * scale)
+  canvas.height = Math.round(img.height * scale)
+  canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.8).split(',')[1]
+}
 
 // Helper for classes
 function clsx(...args) { return args.filter(Boolean).join(' ') }
@@ -40,6 +55,40 @@ function MacroCard({ label, value, target, unit, Icon, colorClass, gradientClass
 function AddFoodModal({ onClose, onAdd, t }) {
   const [form, setForm] = useState({ name: '', calories: '', protein: '', fat: '', carbs: '' })
   const [error, setError] = useState('')
+  const [scanning, setScanning] = useState(false)
+
+  async function handlePhoto(e) {
+    const file = e.target.files?.[0]
+    if (!file) return
+    setScanning(true)
+    setError('')
+    try {
+      const image = await fileToBase64(file)
+      const res = await fetch(`${API_URL}/api/analyze-food`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ image, mediaType: 'image/jpeg' }),
+      })
+      const data = await res.json()
+      if (data.error === 'not_food') {
+        setError(t('calories.notFood', 'No food found in the photo'))
+        return
+      }
+      if (!res.ok || data.error) throw new Error(data.error || 'fail')
+      setForm({
+        name: data.name || '',
+        calories: String(Math.round(Number(data.calories) || 0)),
+        protein: String(Math.round(Number(data.protein) || 0)),
+        fat: String(Math.round(Number(data.fat) || 0)),
+        carbs: String(Math.round(Number(data.carbs) || 0)),
+      })
+    } catch {
+      setError(t('calories.scanFailed', 'Could not recognize the food'))
+    } finally {
+      setScanning(false)
+      e.target.value = ''
+    }
+  }
 
   function handle(field, val) {
     setForm(f => ({ ...f, [field]: val }))
@@ -70,6 +119,15 @@ function AddFoodModal({ onClose, onAdd, t }) {
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(6px)' }}>
       <div className="glass-card p-6 w-full max-w-md anim-up" style={{ border: '1px solid var(--border)' }}>
         <h3 className="text-lg font-bold mb-5" style={{ color: 'var(--t-1)' }}>{t('calories.addFoodEntry', 'Add Food Entry')}</h3>
+
+        <label
+          className="flex items-center justify-center gap-2 w-full py-3 mb-4 rounded-xl text-[13px] font-semibold btn-primary cursor-pointer"
+          style={{ opacity: scanning ? 0.7 : 1 }}
+        >
+          {scanning ? <Loader2 size={16} className="animate-spin" /> : <Camera size={16} />}
+          {scanning ? t('calories.scanning', 'Analyzing...') : t('calories.scanPhoto', 'Take a photo of food')}
+          <input type="file" accept="image/*" capture="environment" hidden onChange={handlePhoto} disabled={scanning} />
+        </label>
 
         <div className="space-y-3">
           {fields.map(({ id, labelKey, type, placeholder, placeholderKey }) => (
